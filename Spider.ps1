@@ -8,8 +8,8 @@
     the artifact type and source(s) per run, or load a list from a file.
 
 .NOTES
-    Fill in your API keys below, or set them as environment variables
-    before running:
+    Set your API keys with the 'keys' command, or set them as environment
+    variables before running:
         $env:VT_API_KEY, $env:ABUSEIPDB_API_KEY, $env:IPQS_API_KEY
 #>
 
@@ -104,23 +104,44 @@ Initialize-Theme
 # ============================================================
 # CONFIG - API Keys
 # ============================================================
-# Keys are persisted (DPAPI-encrypted, tied to your Windows user account)
-# in a config file so they survive between runs. Precedence:
-#   1. Saved config file (if present)
-#   2. Environment variables
-#   3. Blank - set via menu option 6
 $ConfigDir  = Join-Path $env:USERPROFILE ".spider"
 $ConfigPath = Join-Path $ConfigDir "config.json"
 
 function ConvertTo-CleanKey {
-    # Strips whitespace and control characters (CR, LF, tabs, etc.) that can silently
-    # sneak into a key via copy/paste, env vars from files, or the encrypt/decrypt round-trip.
-    # These don't show up when printed but break header values (.NET throws
-    # "invalid Control characters") and make otherwise-valid keys fail server-side.
     param([string]$Key)
     if (-not $Key) { return "" }
     $clean = $Key -replace '[\x00-\x1F\x7F]', ''
     return $clean.Trim()
+}
+
+$script:Keys = @{
+    VT    = ConvertTo-CleanKey $(if ($env:VT_API_KEY)        { $env:VT_API_KEY }        else { "" })
+    Abuse = ConvertTo-CleanKey $(if ($env:ABUSEIPDB_API_KEY) { $env:ABUSEIPDB_API_KEY } else { "" })
+    IPQS  = ConvertTo-CleanKey $(if ($env:IPQS_API_KEY)      { $env:IPQS_API_KEY }      else { "" })
+}
+
+function Get-SpiderKey {
+    param([ValidateSet('VT','Abuse','IPQS')][string]$Name)
+    return $script:Keys[$Name]
+}
+
+function Set-SpiderKey {
+    param([string]$Name, [string]$Value)
+    $script:Keys[$Name] = ConvertTo-CleanKey $Value
+}
+
+function Clear-SpiderKeys {
+    $script:Keys = @{ VT = ""; Abuse = ""; IPQS = "" }
+    [GC]::Collect()
+}
+
+function Hide-Secrets {
+    param([string]$Text)
+    if (-not $Text) { return $Text }
+    foreach ($k in $script:Keys.Values) {
+        if ($k) { $Text = $Text.Replace($k, '***') }
+    }
+    return $Text
 }
 
 function Protect-ApiKey {
@@ -154,9 +175,9 @@ function Save-ApiKeysToDisk {
         New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
     }
     $configObject = [PSCustomObject]@{
-        VtApiKey     = Protect-ApiKey -PlainText $script:VtApiKey
-        AbuseIpdbKey = Protect-ApiKey -PlainText $script:AbuseIpdbKey
-        IpqsApiKey   = Protect-ApiKey -PlainText $script:IpqsApiKey
+        VtApiKey     = Protect-ApiKey -PlainText $script:Keys.VT
+        AbuseIpdbKey = Protect-ApiKey -PlainText $script:Keys.Abuse
+        IpqsApiKey   = Protect-ApiKey -PlainText $script:Keys.IPQS
     }
     $configObject | ConvertTo-Json | Set-Content -Path $ConfigPath -Encoding UTF8
     Write-Host "Keys saved to $ConfigPath (encrypted for your Windows account)." -ForegroundColor Green
@@ -166,22 +187,14 @@ function Load-ApiKeysFromDisk {
     if (-not (Test-Path $ConfigPath)) { return }
     try {
         $loaded = Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
-        if ($loaded.VtApiKey)     { $script:VtApiKey     = ConvertTo-CleanKey (Unprotect-ApiKey -EncryptedText $loaded.VtApiKey) }
-        if ($loaded.AbuseIpdbKey) { $script:AbuseIpdbKey = ConvertTo-CleanKey (Unprotect-ApiKey -EncryptedText $loaded.AbuseIpdbKey) }
-        if ($loaded.IpqsApiKey)   { $script:IpqsApiKey   = ConvertTo-CleanKey (Unprotect-ApiKey -EncryptedText $loaded.IpqsApiKey) }
-        $script:VtHeaders = @{ "x-apikey" = $script:VtApiKey }
+        if ($loaded.VtApiKey)     { $script:Keys.VT    = ConvertTo-CleanKey (Unprotect-ApiKey -EncryptedText $loaded.VtApiKey) }
+        if ($loaded.AbuseIpdbKey) { $script:Keys.Abuse = ConvertTo-CleanKey (Unprotect-ApiKey -EncryptedText $loaded.AbuseIpdbKey) }
+        if ($loaded.IpqsApiKey)   { $script:Keys.IPQS  = ConvertTo-CleanKey (Unprotect-ApiKey -EncryptedText $loaded.IpqsApiKey) }
     } catch {
         Write-Host "Warning: could not read saved config at $ConfigPath. $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
-$VtApiKey       = ConvertTo-CleanKey $(if ($env:VT_API_KEY)        { $env:VT_API_KEY }        else { "" })
-$AbuseIpdbKey   = ConvertTo-CleanKey $(if ($env:ABUSEIPDB_API_KEY)  { $env:ABUSEIPDB_API_KEY } else { "" })
-$IpqsApiKey     = ConvertTo-CleanKey $(if ($env:IPQS_API_KEY)       { $env:IPQS_API_KEY }     else { "" })
-
-$VtHeaders = @{ "x-apikey" = $VtApiKey }
-
-# Load saved keys from disk last, so they take precedence over env vars
 Load-ApiKeysFromDisk
 
 # ============================================================
@@ -191,8 +204,7 @@ Load-ApiKeysFromDisk
 function Get-MaskedKey {
     param([string]$Key)
     if (-not $Key) { return "(not set)" }
-    if ($Key.Length -le 4) { return "**** (len $($Key.Length))" }
-    return ("*" * ($Key.Length - 4)) + $Key.Substring($Key.Length - 4) + " (len $($Key.Length))"
+    return "************ (set)"
 }
 
 function Show-ApiKeyStatus {
@@ -200,9 +212,9 @@ function Show-ApiKeyStatus {
     Write-BoxTop
     Write-BoxLine "API KEY STATUS" -Color $Global:ThemeAccent -Center
     Write-BoxDivider
-    Write-BoxLine ("[1] VirusTotal      $(Get-MaskedKey $VtApiKey)")
-    Write-BoxLine ("[2] AbuseIPDB       $(Get-MaskedKey $AbuseIpdbKey)")
-    Write-BoxLine ("[3] IPQualityScore  $(Get-MaskedKey $IpqsApiKey)")
+    Write-BoxLine ("[1] VirusTotal      $(Get-MaskedKey (Get-SpiderKey 'VT'))")
+    Write-BoxLine ("[2] AbuseIPDB       $(Get-MaskedKey (Get-SpiderKey 'Abuse'))")
+    Write-BoxLine ("[3] IPQualityScore  $(Get-MaskedKey (Get-SpiderKey 'IPQS'))")
     Write-BoxBottom
     Write-Host "  config: $ConfigPath" -ForegroundColor DarkGreen
 }
@@ -223,18 +235,17 @@ function Set-ApiKeys {
         switch ($choice) {
             "1" {
                 $secure = Read-Host "Enter VirusTotal API key" -AsSecureString
-                $script:VtApiKey = ConvertTo-CleanKey (ConvertFrom-SecureStringToPlainText -Secure $secure)
-                $script:VtHeaders = @{ "x-apikey" = $script:VtApiKey }
+                Set-SpiderKey -Name 'VT' -Value (ConvertFrom-SecureStringToPlainText -Secure $secure)
                 Write-Host "VirusTotal key updated (in memory - choose option 4 to save)." -ForegroundColor Green
             }
             "2" {
                 $secure = Read-Host "Enter AbuseIPDB API key" -AsSecureString
-                $script:AbuseIpdbKey = ConvertTo-CleanKey (ConvertFrom-SecureStringToPlainText -Secure $secure)
+                Set-SpiderKey -Name 'Abuse' -Value (ConvertFrom-SecureStringToPlainText -Secure $secure)
                 Write-Host "AbuseIPDB key updated (in memory - choose option 4 to save)." -ForegroundColor Green
             }
             "3" {
                 $secure = Read-Host "Enter IPQualityScore API key" -AsSecureString
-                $script:IpqsApiKey = ConvertTo-CleanKey (ConvertFrom-SecureStringToPlainText -Secure $secure)
+                Set-SpiderKey -Name 'IPQS' -Value (ConvertFrom-SecureStringToPlainText -Secure $secure)
                 Write-Host "IPQualityScore key updated (in memory - choose option 4 to save)." -ForegroundColor Green
             }
             "4" { Save-ApiKeysToDisk }
@@ -297,6 +308,7 @@ function Invoke-SafeRestMethod {
         $script:LastStatusCode = 200
         return $result
     } catch {
+        $msg = Hide-Secrets $_.Exception.Message
         if ($_.Exception.Response) {
             $script:LastStatusCode = [int]$_.Exception.Response.StatusCode.value__
             if ($script:LastStatusCode -eq 404) {
@@ -304,11 +316,11 @@ function Invoke-SafeRestMethod {
                 # not a real error - let the caller decide how to present that
                 Write-Host "[$Label] Not found (HTTP 404) - no prior record for this artifact." -ForegroundColor Yellow
             } else {
-                Write-Host "[$Label] Request failed (HTTP $($script:LastStatusCode)): $($_.Exception.Message)" -ForegroundColor Red
+                Write-Host "[$Label] Request failed (HTTP $($script:LastStatusCode)): $msg" -ForegroundColor Red
             }
         } else {
             # No HTTP response at all - likely a connection/TLS/DNS failure rather than an API error
-            Write-Host "[$Label] Request failed (no response - connection/TLS/DNS issue?): $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "[$Label] Request failed (no response - connection/TLS/DNS issue?): $msg" -ForegroundColor Red
         }
         return $null
     }
@@ -318,11 +330,15 @@ function Invoke-SafeRestMethod {
 # VIRUSTOTAL LOOKUPS
 # ============================================================
 
+function Get-VtHeaders {
+    return @{ "x-apikey" = (Get-SpiderKey 'VT') }
+}
+
 function Get-VtIpReport {
     param([string]$Ip)
-    if (-not $VtApiKey) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
+    if (-not (Get-SpiderKey 'VT')) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
     $uri = "https://www.virustotal.com/api/v3/ip_addresses/$Ip"
-    $resp = Invoke-SafeRestMethod -Uri $uri -Headers $VtHeaders -Label "VT-IP"
+    $resp = Invoke-SafeRestMethod -Uri $uri -Headers (Get-VtHeaders) -Label "VT-IP"
     if (-not $resp -or -not $resp.data) { Write-Host "No VT data for $Ip" -ForegroundColor Yellow; return }
 
     $attr = $resp.data.attributes
@@ -353,9 +369,9 @@ function Get-VtIpReport {
 
 function Get-VtDomainReport {
     param([string]$Domain)
-    if (-not $VtApiKey) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
+    if (-not (Get-SpiderKey 'VT')) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
     $uri = "https://www.virustotal.com/api/v3/domains/$Domain"
-    $resp = Invoke-SafeRestMethod -Uri $uri -Headers $VtHeaders -Label "VT-Domain"
+    $resp = Invoke-SafeRestMethod -Uri $uri -Headers (Get-VtHeaders) -Label "VT-Domain"
     if (-not $resp -or -not $resp.data) {
         if ($script:LastStatusCode -eq 404) {
             if ($Global:Mode -eq "Advanced") {
@@ -395,10 +411,10 @@ function Get-VtDomainReport {
 
 function Get-VtUrlReport {
     param([string]$Url)
-    if (-not $VtApiKey) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
+    if (-not (Get-SpiderKey 'VT')) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
     $urlId = ConvertTo-UrlSafeBase64NoPadding -InputString $Url
     $uri = "https://www.virustotal.com/api/v3/urls/$urlId"
-    $resp = Invoke-SafeRestMethod -Uri $uri -Headers $VtHeaders -Label "VT-URL"
+    $resp = Invoke-SafeRestMethod -Uri $uri -Headers (Get-VtHeaders) -Label "VT-URL"
     if (-not $resp -or -not $resp.data) {
         if ($script:LastStatusCode -eq 404) {
             if ($Global:Mode -eq "Advanced") {
@@ -434,9 +450,9 @@ function Get-VtUrlReport {
 
 function Get-VtHashReport {
     param([string]$Hash)
-    if (-not $VtApiKey) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
+    if (-not (Get-SpiderKey 'VT')) { Write-Host "No VT API key set, skipping VirusTotal." -ForegroundColor Yellow; return }
     $uri = "https://www.virustotal.com/api/v3/files/$Hash"
-    $resp = Invoke-SafeRestMethod -Uri $uri -Headers $VtHeaders -Label "VT-Hash"
+    $resp = Invoke-SafeRestMethod -Uri $uri -Headers (Get-VtHeaders) -Label "VT-Hash"
 
     if (-not $resp -or -not $resp.data) {
         if ($script:LastStatusCode -eq 404) {
@@ -487,8 +503,9 @@ function Get-VtHashReport {
 
 function Get-AbuseIpdbReport {
     param([string]$Ip)
-    if (-not $AbuseIpdbKey) { Write-Host "No AbuseIPDB API key set, skipping." -ForegroundColor Yellow; return }
-    $headers = @{ "Key" = $AbuseIpdbKey; "Accept" = "application/json" }
+    $key = Get-SpiderKey 'Abuse'
+    if (-not $key) { Write-Host "No AbuseIPDB API key set, skipping." -ForegroundColor Yellow; return }
+    $headers = @{ "Key" = $key; "Accept" = "application/json" }
     $uri = "https://api.abuseipdb.com/api/v2/check?ipAddress=$Ip&maxAgeInDays=90&verbose=true"
     $resp = Invoke-SafeRestMethod -Uri $uri -Headers $headers -Label "AbuseIPDB"
     if (-not $resp -or -not $resp.data) { Write-Host "No AbuseIPDB data for $Ip" -ForegroundColor Yellow; return }
@@ -518,16 +535,41 @@ function Get-AbuseIpdbReport {
 # IPQUALITYSCORE LOOKUP (VPN / proxy / fraud detection)
 # ============================================================
 
+function Invoke-IpqsRequest {
+    param(
+        [ValidateSet('ip','url')][string]$Kind,
+        [string]$Target,
+        [string]$Query,
+        [string]$Label
+    )
+    $key = Get-SpiderKey 'IPQS'
+
+    if ($Kind -eq 'ip') {
+        $headerUri = "https://www.ipqualityscore.com/api/json/ip/$Target`?$Query"
+        $pathUri   = "https://www.ipqualityscore.com/api/json/ip/$key/$Target`?$Query"
+    } else {
+        $enc = [Uri]::EscapeDataString($Target)
+        $headerUri = "https://www.ipqualityscore.com/api/json/url?url=$enc&$Query"
+        $pathUri   = "https://www.ipqualityscore.com/api/json/url/$key/$enc`?$Query"
+    }
+
+    $resp = Invoke-SafeRestMethod -Uri $headerUri -Headers @{ "IPQS-KEY" = $key } -Label $Label
+    if ($resp -and $resp.success -ne $false) { return $resp }
+
+    if ($resp -and $resp.message -match 'credit|quota|limit') { return $resp }
+
+    return (Invoke-SafeRestMethod -Uri $pathUri -Headers @{} -Label $Label)
+}
+
 function Get-IpqsReport {
     param([string]$Ip)
-    if (-not $IpqsApiKey) {
+    if (-not (Get-SpiderKey 'IPQS')) {
         Write-Host "[IPQS] No API key set (skipping)." -ForegroundColor Yellow
         return
     }
 
     Write-Host "[IPQS] Querying for $Ip ..." -ForegroundColor DarkGreen
-    $uri = "https://ipqualityscore.com/api/json/ip/$IpqsApiKey/$Ip`?strictness=1&allow_public_access_points=true"
-    $resp = Invoke-SafeRestMethod -Uri $uri -Headers @{} -Label "IPQS"
+    $resp = Invoke-IpqsRequest -Kind ip -Target $Ip -Query "strictness=1&allow_public_access_points=true" -Label "IPQS"
 
     if (-not $resp) {
         Write-Host "[IPQS] No response object returned (request likely failed - see error above, if any)." -ForegroundColor Red
@@ -572,19 +614,15 @@ function Get-IpqsReport {
 
 function Get-IpqsUrlReport {
     param([string]$Url)
-    if (-not $IpqsApiKey) {
+    if (-not (Get-SpiderKey 'IPQS')) {
         Write-Host "[IPQS] No API key set (skipping)." -ForegroundColor Yellow
         return
     }
 
     Write-Host "[IPQS] Querying URL scanner for $Url ..." -ForegroundColor DarkGreen
-    # IPQS's URL endpoint requires the target URL to be percent-encoded (not base64
-    # like VirusTotal's URL id) and passed as the final path segment.
     # strictness=0 is the lowest/cheapest tier - higher values consume more credits
     # per request for deeper checks, which can exhaust a limited credit balance fast.
-    $encodedUrl = [Uri]::EscapeDataString($Url)
-    $uri = "https://ipqualityscore.com/api/json/url/$IpqsApiKey/$encodedUrl`?strictness=0"
-    $resp = Invoke-SafeRestMethod -Uri $uri -Headers @{} -Label "IPQS-URL"
+    $resp = Invoke-IpqsRequest -Kind url -Target $Url -Query "strictness=0" -Label "IPQS-URL"
 
     if (-not $resp) {
         Write-Host "[IPQS-URL] No response object returned (request likely failed - see error above, if any)." -ForegroundColor Red
@@ -652,15 +690,32 @@ function Get-Verdict {
     # If VT has never seen this artifact at all (HTTP 404), that is NOT the same as
     # "checked and clean" - it means no data exists either way. A brand-new custom
     # threat looks identical to a harmless-but-obscure file/domain from VT's view.
-    # Surface this honestly instead of defaulting to a reassuring SAFE.
     if ($Row.VT_Unknown -eq $true) {
         return @{
             Level   = "UNKNOWN"
             Color   = "DarkGreen"
-            Message = "This hasn't been seen by VirusTotal before, so there's no data either way. This does NOT mean it's safe - it could simply be new, rare, or custom-built. Treat it with the same caution you would something completely unverified."
+            Message = "This hasn't been seen by VirusTotal before, so there's no data either way. This does NOT mean it's safe - it could simply be new, rare, or custom-built. Treat it with the same caution you would something completely unverified.So I mean IDK my love may be safe."
             Reasons = @()
         }
     }
+
+    $hasVt    = $null -ne $Row.VT_Malicious
+    $hasAbuse = $null -ne $Row.Abuse_Score
+    $hasIpqs  = ($null -ne $Row.IPQS_FraudScore) -or ($null -ne $Row.IPQS_URL_RiskScore)
+
+    if (-not ($hasVt -or $hasAbuse -or $hasIpqs)) {
+        return @{
+            Level   = "UNKNOWN"
+            Color   = "Yellow"
+            Message = "No source returned any data for this, so nothing could be checked. This is NOT a clean result. Check that your API keys are set (type 'keys') and that the lookups did not fail above."
+            Reasons = @()
+        }
+    }
+
+    $missing = @()
+    if ($Row.Type -in @("IP","Domain","URL","Hash") -and -not $hasVt) { $missing += "VirusTotal" }
+    if ($Row.Type -eq "IP"  -and -not $hasAbuse) { $missing += "AbuseIPDB" }
+    if ($Row.Type -in @("IP","URL") -and -not $hasIpqs) { $missing += "IPQualityScore" }
 
     $malicious   = 0; if ($Row.VT_Malicious)     { $malicious   = [int]$Row.VT_Malicious }
     $suspicious  = 0; if ($Row.VT_Suspicious)    { $suspicious  = [int]$Row.VT_Suspicious }
@@ -718,7 +773,7 @@ function Get-Verdict {
         return @{
             Level   = "SAFE"
             Color   = "Green"
-            Message = "No significant risk indicators found across the sources checked."
+            Message = $(if ($missing.Count -gt 0) { "No significant risk indicators found, but these sources returned no data and were NOT checked: " + ($missing -join ", ") + "." } else { "No significant risk indicators found across the sources checked." })
             Reasons = $reasons
         }
     }
@@ -1084,9 +1139,9 @@ function Start-Spider {
     $modeChoice = Read-Host "> Mode (default 1)"
     $Global:Mode = if ($modeChoice -eq "2") { "Advanced" } else { "Simple" }
 
-    if (-not $VtApiKey -and -not $AbuseIpdbKey -and -not $IpqsApiKey) {
+    if (-not $script:Keys.VT -and -not $script:Keys.Abuse -and -not $script:Keys.IPQS) {
         Write-Host "  [!] No API keys are set (VT_API_KEY / ABUSEIPDB_API_KEY / IPQS_API_KEY)." -ForegroundColor Yellow
-        Write-Host "  [!] Set env vars, edit CONFIG at the top of this script, or type 'keys' below." -ForegroundColor Yellow
+        Write-Host "  [!] Set env vars or type 'keys' below." -ForegroundColor Yellow
     }
 
     Write-Host ""
@@ -1095,37 +1150,41 @@ function Start-Spider {
     Write-Host "  Or type: bulk | keys | mode | clear | quit  (type 'menu' for more)" -ForegroundColor DarkGreen
 
     $script:SpiderRunning = $true
-    while ($script:SpiderRunning) {
-        $userInput = Read-Host "`n>"
-        if (-not $userInput) { continue }
-        $trimmed = $userInput.Trim()
-        $lower = $trimmed.ToLower()
+    try {
+        while ($script:SpiderRunning) {
+            $userInput = Read-Host "`n>"
+            if (-not $userInput) { continue }
+            $trimmed = $userInput.Trim()
+            $lower = $trimmed.ToLower()
 
-        switch ($lower) {
-            "menu" {
-                if ($Global:Mode -eq "Advanced") {
-                    Show-MainMenu
-                    $selection = Read-Host "`n> Select an option"
-                    Invoke-MenuSelection -Selection $selection
-                } else {
-                    Show-QuickCommands
+            switch ($lower) {
+                "menu" {
+                    if ($Global:Mode -eq "Advanced") {
+                        Show-MainMenu
+                        $selection = Read-Host "`n> Select an option"
+                        Invoke-MenuSelection -Selection $selection
+                    } else {
+                        Show-QuickCommands
+                    }
+                }
+                "quit" { $script:SpiderRunning = $false }
+                "exit" { $script:SpiderRunning = $false }
+                "q"    { $script:SpiderRunning = $false }
+                "keys" { Set-ApiKeys }
+                "bulk" { Invoke-BulkAnalysis }
+                "hashfile" { $val = Read-Host "> Enter path to file"; if ($val) { Invoke-FileHashCheck -Path ($val.Trim('"').Trim("'")) } }
+                "file"     { $val = Read-Host "> Enter path to file"; if ($val) { Invoke-FileHashCheck -Path ($val.Trim('"').Trim("'")) } }
+                "mode" { Invoke-ModeToggle }
+                "clear" { Initialize-Theme; Show-Banner }
+                "cls"   { Initialize-Theme; Show-Banner }
+                default {
+                    # Anything else is treated as an artifact to look up
+                    Invoke-SmartArtifact -Value $trimmed
                 }
             }
-            "quit" { $script:SpiderRunning = $false }
-            "exit" { $script:SpiderRunning = $false }
-            "q"    { $script:SpiderRunning = $false }
-            "keys" { Set-ApiKeys }
-            "bulk" { Invoke-BulkAnalysis }
-            "hashfile" { $val = Read-Host "> Enter path to file"; if ($val) { Invoke-FileHashCheck -Path ($val.Trim('"').Trim("'")) } }
-            "file"     { $val = Read-Host "> Enter path to file"; if ($val) { Invoke-FileHashCheck -Path ($val.Trim('"').Trim("'")) } }
-            "mode" { Invoke-ModeToggle }
-            "clear" { Initialize-Theme; Show-Banner }
-            "cls"   { Initialize-Theme; Show-Banner }
-            default {
-                # Anything else is treated as an artifact to look up
-                Invoke-SmartArtifact -Value $trimmed
-            }
         }
+    } finally {
+        Clear-SpiderKeys
     }
     Write-Host ""
     Write-Host "  connection terminated." -ForegroundColor DarkGreen
