@@ -694,7 +694,7 @@ function Get-Verdict {
         return @{
             Level   = "UNKNOWN"
             Color   = "DarkGreen"
-            Message = "This hasn't been seen by VirusTotal before, so there's no data either way. This does NOT mean it's safe - it could simply be new, rare, or custom-built. Treat it with the same caution you would something completely unverified.So I mean IDK my love may be safe."
+            Message = "This hasn't been seen by VirusTotal before, so there's no data either way. This does NOT mean it's safe - it could simply be new, rare, or custom-built. Treat it with the same caution you would something completely unverified."
             Reasons = @()
         }
     }
